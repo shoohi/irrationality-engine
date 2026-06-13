@@ -1,0 +1,29 @@
+# --- Database (regenerable; may contain collected responses) ---
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# --- Virtual environments ---
+.venv/
+venv/
+env/
+
+# --- Streamlit / secrets ---
+.streamlit/secrets.toml
+
+# --- OS / editor cruft ---
+.DS_Store
+.vscode/
+.idea/
+
+# --- Exported reports that are regenerated (keep the folder via .gitkeep) ---
+reports/*.png
+reports/*.html
+reports/*.csv
