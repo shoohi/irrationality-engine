@@ -157,28 +157,28 @@ EXPERIMENTS = {
             "no_decoy": {
                 "choices": {
                     "competitor": {
-                        "en": "Web-only subscription — $59",
-                        "he": "מנוי דיגיטלי בלבד — 59$",
+                        "en": "Web-only subscription — ₪59",
+                        "he": "מנוי דיגיטלי בלבד — 59 ₪",
                     },
                     "target": {
-                        "en": "Print + Web subscription — $125",
-                        "he": "מנוי דיגיטלי + מודפס — 125$",
+                        "en": "Print + Web subscription — ₪125",
+                        "he": "מנוי דיגיטלי + מודפס — 125 ₪",
                     },
                 },
             },
             "with_decoy": {
                 "choices": {
                     "competitor": {
-                        "en": "Web-only subscription — $59",
-                        "he": "מנוי דיגיטלי בלבד — 59$",
+                        "en": "Web-only subscription — ₪59",
+                        "he": "מנוי דיגיטלי בלבד — 59 ₪",
                     },
                     "decoy": {
-                        "en": "Print-only subscription — $125",
-                        "he": "מנוי מודפס בלבד — 125$",
+                        "en": "Print-only subscription — ₪125",
+                        "he": "מנוי מודפס בלבד — 125 ₪",
                     },
                     "target": {
-                        "en": "Print + Web subscription — $125",
-                        "he": "מנוי דיגיטלי + מודפס — 125$",
+                        "en": "Print + Web subscription — ₪125",
+                        "he": "מנוי דיגיטלי + מודפס — 125 ₪",
                     },
                 },
             },
