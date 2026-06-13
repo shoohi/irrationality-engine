@@ -4,7 +4,9 @@
 streamlit>=1.30
 pandas>=2.0
 numpy>=1.24
-scipy>=1.11          # hypothesis tests: t-test, Mann-Whitney, chi-square
-statsmodels>=0.14    # two-proportion z-test, power analysis
-plotly>=5.18         # interactive dashboard charts
-pytest>=7.4          # test suite
+scipy>=1.11           # hypothesis tests: t-test, Mann-Whitney, chi-square
+statsmodels>=0.14     # two-proportion z-test, power analysis
+plotly>=5.18          # interactive dashboard charts
+sqlalchemy>=2.0       # backend-agnostic storage (SQLite locally, Postgres in cloud)
+psycopg2-binary>=2.9  # PostgreSQL driver (used only when DATABASE_URL is Postgres)
+pytest>=7.4           # test suite

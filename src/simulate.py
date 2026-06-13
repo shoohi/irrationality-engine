@@ -110,75 +110,51 @@ def _draw_decoy(rng, condition, p):
 # ---------------------------------------------------------------------------
 # Insertion
 # ---------------------------------------------------------------------------
-def clear_simulated(db_path=None):
-    """Delete all simulated participants and their responses. Returns count."""
-    conn = db.get_connection(db_path)
-    try:
-        ids = [r["id"] for r in conn.execute(
-            "SELECT id FROM participants WHERE status = ?", (config.STATUS_SIMULATED,)
-        ).fetchall()]
-        if ids:
-            qmarks = ",".join("?" * len(ids))
-            conn.execute(f"DELETE FROM responses WHERE participant_id IN ({qmarks})", ids)
-            conn.execute(f"DELETE FROM participants WHERE id IN ({qmarks})", ids)
-            conn.commit()
-        return len(ids)
-    finally:
-        conn.close()
-
-
 def simulate(n=400, seed=None, params=None, append=False, db_path=None):
     """Create `n` simulated participants, each answering all three experiments.
 
     Mirrors the real flow: each participant is independently, simply randomized
     to a condition per experiment, then a response is drawn from that condition's
-    DGP. Everything is tagged status='simulated'.
+    DGP. Everything is tagged status='simulated' and inserted in one transaction.
     """
     params = params or default_params()
     rng = np.random.default_rng(seed)               # reproducible if seed given
     db.init_db(db_path)
 
     if not append:
-        removed = clear_simulated(db_path)
+        removed = db.clear_simulated(db_path)        # only ever clears simulated rows
         if removed:
             print(f"Cleared {removed} previously simulated participants.")
 
-    conn = db.get_connection(db_path)
-    try:
-        for _ in range(n):
-            session_uuid = "SIM-" + rng.integers(0, 2**63).__str__() + "-" + str(rng.integers(0, 10**9))
-            cur = conn.execute(
-                "INSERT INTO participants (session_uuid, started_at, completed_at, status) "
-                "VALUES (?, ?, ?, ?)",
-                (session_uuid, db._utc_now_iso(), db._utc_now_iso(), config.STATUS_SIMULATED),
-            )
-            pid = cur.lastrowid
+    records = []
+    for _ in range(n):
+        session_uuid = f"SIM-{rng.integers(0, 2**63)}-{rng.integers(0, 10**9)}"
+        now = db._utc_now_iso()
+        p_vals = {"session_uuid": session_uuid, "started_at": now,
+                  "completed_at": now, "status": config.STATUS_SIMULATED}
+        resp_list = []
+        for key in config.EXPERIMENT_KEYS:
+            # Simple randomization, matching production (uniform over arms).
+            condition = str(rng.choice(config.EXPERIMENTS[key]["conditions"]))
+            if key == "anchoring":
+                raw, numeric = _draw_anchoring(rng, condition, params["anchoring"])
+                prompt = experiments.anchoring_estimate_question()
+            elif key == "framing":
+                raw, numeric = _draw_framing(rng, condition, params["framing"])
+                prompt = experiments.framing_scenario()
+            else:  # decoy
+                raw, numeric = _draw_decoy(rng, condition, params["decoy"])
+                prompt = experiments.decoy_scenario()
+            # Plausible reaction time (lognormal, ~4s); not analyzed, kept realistic.
+            rt = int(rng.lognormal(mean=math.log(4000), sigma=0.4))
+            resp_list.append({
+                "experiment_key": key, "condition": condition, "prompt_shown": prompt,
+                "response_raw": str(raw), "response_numeric": float(numeric),
+                "response_time_ms": rt, "created_at": db._utc_now_iso(),
+            })
+        records.append((p_vals, resp_list))
 
-            for key in config.EXPERIMENT_KEYS:
-                # Simple randomization, matching production (uniform over arms).
-                condition = rng.choice(config.EXPERIMENTS[key]["conditions"])
-                if key == "anchoring":
-                    raw, numeric = _draw_anchoring(rng, condition, params["anchoring"])
-                    prompt = experiments.anchoring_estimate_question()
-                elif key == "framing":
-                    raw, numeric = _draw_framing(rng, condition, params["framing"])
-                    prompt = experiments.framing_scenario()
-                else:  # decoy
-                    raw, numeric = _draw_decoy(rng, condition, params["decoy"])
-                    prompt = experiments.decoy_scenario()
-
-                # Plausible reaction time (lognormal, ~4s); not analyzed, kept realistic.
-                rt = int(rng.lognormal(mean=math.log(4000), sigma=0.4))
-                conn.execute(
-                    "INSERT INTO responses (participant_id, experiment_key, condition, "
-                    "prompt_shown, response_raw, response_numeric, response_time_ms, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (pid, key, str(condition), prompt, str(raw), float(numeric), rt,
-                     db._utc_now_iso()),
-                )
-        conn.commit()
-    finally:
-        conn.close()
+    db.bulk_insert_simulated(records, db_path=db_path)
     return n
 
 
@@ -188,14 +164,7 @@ def simulate(n=400, seed=None, params=None, append=False, db_path=None):
 def summarize(db_path=None):
     """Print observed effects from simulated rows next to a plain description."""
     print("\nObserved in simulated data (sanity vs. the injected ground truth):")
-    rows = db.get_responses(db_path=db_path)  # includes simulated
-    # Keep only simulated participants.
-    conn = db.get_connection(db_path)
-    sim_pids = {r["id"] for r in conn.execute(
-        "SELECT id FROM participants WHERE status=?", (config.STATUS_SIMULATED,)
-    ).fetchall()}
-    conn.close()
-    rows = [r for r in rows if r["participant_id"] in sim_pids]
+    rows = db.get_responses(simulated_only=True, db_path=db_path)
 
     for key in config.EXPERIMENT_KEYS:
         sub = [r for r in rows if r["experiment_key"] == key]

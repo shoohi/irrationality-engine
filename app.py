@@ -32,12 +32,23 @@ the default and renders right-to-left.
 ============================================================================
 """
 
+import os
 import time
 import uuid
 
 import streamlit as st
 
 from src import config, db, experiments, i18n, randomize
+
+# In the cloud we persist to hosted Postgres; locally we fall back to SQLite.
+# If a DATABASE_URL secret is configured (Streamlit Cloud), expose it as an env
+# var so db.py picks it up. Wrapped in try/except because there is no secrets
+# file in local development, and accessing st.secrets then raises.
+try:
+    if "DATABASE_URL" in st.secrets:
+        os.environ.setdefault("DATABASE_URL", st.secrets["DATABASE_URL"])
+except Exception:
+    pass
 
 # Ensure the database schema exists before anything tries to write to it.
 db.init_db()

@@ -14,6 +14,8 @@ Localization (Hebrew labels + a Hebrew reading of the result) is done HERE, in
 the presentation layer, so the stats code stays language-neutral.
 """
 
+import os
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -21,6 +23,13 @@ import streamlit as st
 from statsmodels.stats.proportion import proportion_confint
 
 from src import analysis, config, db, i18n
+
+# Use the hosted DB in the cloud (see app.py for the rationale); SQLite locally.
+try:
+    if "DATABASE_URL" in st.secrets:
+        os.environ.setdefault("DATABASE_URL", st.secrets["DATABASE_URL"])
+except Exception:
+    pass
 
 st.set_page_config(page_title="Results — The Irrationality Engine",
                    page_icon="📊", layout="wide")
@@ -46,14 +55,7 @@ def load_results(include_simulated):
 
 @st.cache_data
 def participant_counts():
-    conn = db.get_connection()
-    try:
-        rows = conn.execute(
-            "SELECT status, COUNT(*) AS n FROM participants GROUP BY status"
-        ).fetchall()
-    finally:
-        conn.close()
-    return {r["status"]: r["n"] for r in rows}
+    return db.count_by_status()
 
 
 # ---------------------------------------------------------------------------

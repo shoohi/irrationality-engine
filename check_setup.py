@@ -62,13 +62,7 @@ def check_db_roundtrip():
     print(f"      participant id={participant_id}, response id={response_id} OK")
 
     print("[5/5] Cleaning up dummy rows...")
-    conn = db.get_connection()
-    try:
-        conn.execute("DELETE FROM responses WHERE participant_id = ?", (participant_id,))
-        conn.execute("DELETE FROM participants WHERE id = ?", (participant_id,))
-        conn.commit()
-    finally:
-        conn.close()
+    db.delete_participant(participant_id)
     print("      cleanup done.")
 
 
