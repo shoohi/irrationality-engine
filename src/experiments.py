@@ -66,3 +66,40 @@ def parse_numeric_estimate(text):
         return float(s)
     except ValueError:
         return None
+
+
+# ---------------------------------------------------------------------------
+# Framing (Asian Disease) — a single binary choice
+# ---------------------------------------------------------------------------
+def framing_scenario():
+    """The shared cover story shown in both frames."""
+    return get_experiment("framing")["scenario"]
+
+
+def framing_options(condition):
+    """Return {'sure': text, 'risky': text} for this frame.
+
+    The two frames are mathematically identical; only the wording differs. We
+    keep the SURE option first in both so display order is held constant across
+    conditions (otherwise option order would be a confound with the frame).
+    """
+    f = get_experiment("framing")["frames"][condition]
+    return {"sure": f["option_sure"], "risky": f["option_risky"]}
+
+
+# ---------------------------------------------------------------------------
+# Decoy effect — a single categorical choice (2 or 3 options)
+# ---------------------------------------------------------------------------
+def decoy_scenario():
+    """The choice prompt shown in both decoy conditions."""
+    return get_experiment("decoy")["scenario"]
+
+
+def decoy_options(condition):
+    """Return an ordered {choice_key: label} mapping for this condition.
+
+    no_decoy  -> {competitor, target}
+    with_decoy-> {competitor, decoy, target}
+    Insertion order is preserved (Python 3.7+ dicts), so display order is fixed.
+    """
+    return dict(get_experiment("decoy")["options"][condition]["choices"])

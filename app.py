@@ -1,12 +1,12 @@
-"""Entry point: the participant flow (consent -> experiment(s) -> thank you).
+"""Entry point: the participant flow (consent -> experiments -> debrief).
 
 ================================  READ THIS  ================================
 HOW STREAMLIT STATE WORKS (the single trickiest engineering idea in this app)
 
 Streamlit has no event handlers and no persistent page. Instead, EVERY time the
-user interacts with ANY widget (clicks a button, types in a box, moves a
-slider), Streamlit re-runs THIS ENTIRE SCRIPT from the top, line by line. A
-"rerun" is a fresh top-to-bottom execution.
+user interacts with ANY widget (clicks a button, types in a box, picks a radio),
+Streamlit re-runs THIS ENTIRE SCRIPT from the top, line by line. A "rerun" is a
+fresh top-to-bottom execution.
 
 That means any plain Python variable you create is thrown away and recreated on
 every interaction — it cannot remember anything between clicks. To carry
@@ -14,21 +14,22 @@ information across reruns you must put it in `st.session_state`, a dict-like
 object that Streamlit preserves for the lifetime of the browser session.
 
 So the pattern for a multi-step "wizard" like ours is:
-  1. Keep a `step` value in session_state ('consent', 'anchoring', ...).
-  2. On each rerun, read `step` and render only that screen.
-  3. A button click updates session_state (e.g. advances `step`) and then we
-     trigger one more rerun so the new screen draws cleanly.
+  1. Keep a `step` value in session_state ('consent', 'experiment', 'debrief').
+  2. While in 'experiment', `exp_index` says which experiment we're on.
+  3. On each rerun, read that state and render only the matching screen.
+  4. A submit click writes to the DB, advances the state, then triggers one more
+     rerun so the next screen draws cleanly.
 
 Two gotchas this file handles explicitly:
-  * A `st.button(...)` returns True ONLY on the rerun caused by its click, then
-    False on every later rerun. So we must act on the click immediately and save
-    the result to session_state, or it's lost.
-  * We initialize every session_state key ONCE (init_session_state) guarded by
-    `if key not in st.session_state`, so reruns don't overwrite live state.
+  * `st.button(...)` returns True ONLY on the rerun caused by its click, then
+    False forever after. So we act on the click immediately and persist results.
+  * We initialize every session_state key ONCE (init_session_state) behind an
+    `if key not in st.session_state` guard, so reruns don't reset live state.
 
-A "session" here = one browser tab connection. Refreshing the page starts a new
-session (new UUID, new random assignment) — acceptable for this study, and noted
-in ETHICS.md.
+A "session" here = one browser tab connection. The flow is fully resumable
+within a session: refresh-free interactions keep all progress, condition
+assignments, and answers in session_state. (Refreshing the page starts a new
+session — new UUID, new assignment — which is acceptable and noted in ETHICS.md.)
 ============================================================================
 """
 
@@ -44,42 +45,68 @@ db.init_db()
 
 st.set_page_config(page_title="The Irrationality Engine", page_icon="🧠")
 
+# The fixed order participants experience the experiments in. We keep it fixed
+# (not randomized) for simplicity. NOTE: randomizing/counterbalancing this order
+# would control for "order effects" (fatigue, carry-over); because each
+# experiment is independently randomized between subjects, a fixed order biases
+# all conditions of a given experiment equally, so it is a minor concern here.
+EXPERIMENT_ORDER = config.EXPERIMENT_KEYS  # ['anchoring', 'framing', 'decoy']
+
 
 # ---------------------------------------------------------------------------
 # Session-state initialization
 # ---------------------------------------------------------------------------
 def init_session_state():
-    """Create our session_state keys exactly once per browser session.
-
-    Each `if ... not in st.session_state` guard is essential: without it, every
-    rerun would reset these back to their defaults and the wizard could never
-    advance past the first screen.
-    """
+    """Create our session_state keys exactly once per browser session."""
     if "session_uuid" not in st.session_state:
         # The ONLY identifier we keep. Random + anonymous (see ETHICS.md).
         st.session_state.session_uuid = str(uuid.uuid4())
-
     if "step" not in st.session_state:
-        # Which screen to show. The whole flow is driven by this one value.
-        st.session_state.step = "consent"
-
+        st.session_state.step = "consent"          # 'consent'|'experiment'|'debrief'
     if "participant_id" not in st.session_state:
-        # DB row id; filled in when the participant consents.
         st.session_state.participant_id = None
-
     if "assignments" not in st.session_state:
-        # The participant's fixed condition for each experiment. Assigned once at
-        # consent and never changed, so reruns/refreshes within the session can't
-        # move someone between groups.
-        st.session_state.assignments = None
-
+        st.session_state.assignments = None        # fixed condition per experiment
+    if "exp_index" not in st.session_state:
+        st.session_state.exp_index = 0             # which experiment we're on
     if "anchoring_substep" not in st.session_state:
-        # Anchoring has two screens: plant the anchor, then collect the estimate.
-        st.session_state.anchoring_substep = "anchor"
+        st.session_state.anchoring_substep = "anchor"  # 'anchor'|'estimate'
+    if "shown_at" not in st.session_state:
+        st.session_state.shown_at = None           # when current answer screen rendered
 
-    if "estimate_shown_at" not in st.session_state:
-        # Wall-clock time the estimate screen first rendered, for response time.
-        st.session_state.estimate_shown_at = None
+
+def _stamp_shown():
+    """Record the time the current answer screen first rendered (once).
+
+    Because every interaction reruns the script, we only set the timestamp if it
+    is currently None; we clear it back to None when we advance, so each screen
+    re-stamps fresh. response_time = submit_time - shown_at.
+    """
+    if st.session_state.shown_at is None:
+        st.session_state.shown_at = time.time()
+
+
+def _elapsed_ms():
+    """Milliseconds since the current screen rendered (deliberation time)."""
+    return int((time.time() - st.session_state.shown_at) * 1000)
+
+
+def _advance_experiment():
+    """Move to the next experiment, or to the debrief if we've done them all."""
+    st.session_state.exp_index += 1
+    st.session_state.shown_at = None
+    st.session_state.anchoring_substep = "anchor"  # reset sub-state for safety
+    if st.session_state.exp_index >= len(EXPERIMENT_ORDER):
+        db.mark_completed(st.session_state.session_uuid)
+        st.session_state.step = "debrief"
+    st.rerun()
+
+
+def _progress():
+    """Draw a progress bar across the experiment sequence."""
+    total = len(EXPERIMENT_ORDER)
+    i = st.session_state.exp_index
+    st.progress(i / total, text=f"Question {min(i + 1, total)} of {total}")
 
 
 # ---------------------------------------------------------------------------
@@ -88,7 +115,6 @@ def init_session_state():
 def render_consent():
     st.title("🧠 The Irrationality Engine")
     st.subheader("A short study on how we make judgments and choices")
-
     st.markdown(
         """
         You are invited to take part in a brief study (about 2 minutes). You will
@@ -107,74 +133,46 @@ def render_consent():
         - Questions? Contact: *(researcher contact email — see ETHICS.md)*.
         """
     )
-
-    # The button returns True only on the rerun triggered by the click. We do all
-    # the "starting" work right here, inside that one True branch.
     if st.button("I understand and consent — begin", type="primary"):
-        # Create the participant row now (status = in_progress).
         st.session_state.participant_id = db.create_participant(
             st.session_state.session_uuid
         )
-        # Randomly assign this participant's condition for every experiment, once.
         st.session_state.assignments = randomize.assign_all_conditions()
-        # Advance the wizard and force a clean rerun onto the next screen.
-        st.session_state.step = "anchoring"
+        st.session_state.step = "experiment"
         st.rerun()
 
 
 # ---------------------------------------------------------------------------
-# Screen 2: Anchoring experiment (two sub-steps)
+# Experiment 1: Anchoring (two sub-steps)
 # ---------------------------------------------------------------------------
 def render_anchoring():
-    condition = st.session_state.assignments["anchoring"]  # 'low_anchor' | 'high_anchor'
-
-    st.progress(0.5, text="Question 1 of 1")
+    condition = st.session_state.assignments["anchoring"]  # low_anchor|high_anchor
 
     # ---- Sub-step A: plant the anchor -------------------------------------
     if st.session_state.anchoring_substep == "anchor":
         st.markdown("#### A quick estimate")
-        # The anchor itself: a high-vs-low comparison number is the manipulation.
-        st.write(experiments.anchoring_anchor_prompt(condition))
-        # We capture their more/less answer too (not analyzed, but a faithful
-        # record of what they engaged with). `key=` ties the widget's value to
-        # session_state so it survives reruns automatically.
-        st.radio(
-            "Your answer:",
-            options=["Longer", "Shorter"],
-            index=None,
-            key="anchoring_more_less",
-        )
+        st.write(experiments.anchoring_anchor_prompt(condition))  # the manipulation
+        st.radio("Your answer:", ["Longer", "Shorter"], index=None,
+                 key="anchoring_more_less")
         if st.button("Next", type="primary"):
-            # Stamp the time the *estimate* screen is about to appear, so the
-            # response time we record reflects deliberation on the estimate only.
-            st.session_state.estimate_shown_at = time.time()
+            st.session_state.shown_at = None          # so estimate screen re-stamps
             st.session_state.anchoring_substep = "estimate"
             st.rerun()
         return
 
     # ---- Sub-step B: collect the numeric estimate -------------------------
+    _stamp_shown()
     st.markdown("#### Your estimate")
     st.write(experiments.anchoring_estimate_question())
-    # Free text (not a number widget) so we can accept messy input like "2,400"
-    # and treat anything unparseable as missing data rather than a wrong 0.
     raw = st.text_input(
         f"Your estimate (in {config.EXPERIMENTS['anchoring']['unit']}):",
-        key="anchoring_estimate_raw",
-        placeholder="e.g. 2400",
+        key="anchoring_estimate_raw", placeholder="e.g. 2400",
     )
-
     if st.button("Submit", type="primary"):
         numeric = experiments.parse_numeric_estimate(raw)
         if numeric is None:
-            # Validation: keep them on this screen until we have a usable number.
             st.error("Please enter a number (digits only, e.g. 2400).")
             return
-
-        # Response time in milliseconds = now minus when this screen rendered.
-        elapsed_ms = int((time.time() - st.session_state.estimate_shown_at) * 1000)
-
-        # Write the response. We store the EXACT prompt shown (audit trail), the
-        # raw string, the parsed number, the condition, and the reaction time.
         db.insert_response(
             participant_id=st.session_state.participant_id,
             experiment_key="anchoring",
@@ -182,41 +180,176 @@ def render_anchoring():
             prompt_shown=experiments.anchoring_estimate_question(),
             response_raw=str(raw),
             response_numeric=numeric,
-            response_time_ms=elapsed_ms,
+            response_time_ms=_elapsed_ms(),
         )
-        # This participant has finished the (only, for now) experiment.
-        db.mark_completed(st.session_state.session_uuid)
-        st.session_state.step = "thankyou"
-        st.rerun()
+        _advance_experiment()
 
 
 # ---------------------------------------------------------------------------
-# Screen 3: Thank you (full debrief arrives in Phase 3)
+# Generic single-choice screen — used by Framing and Decoy
 # ---------------------------------------------------------------------------
-def render_thankyou():
-    st.title("✅ Thank you!")
+def _render_single_choice(experiment_key, scenario, intro, option_map, positive_key):
+    """Render one categorical/binary choice and record it.
+
+    option_map   : ordered {choice_key: label_text} (label is what the user sees)
+    positive_key : the choice_key counted as the "1" in response_numeric, so the
+                   mean of response_numeric is directly the proportion choosing
+                   the outcome of interest (sure option / target option).
+    """
+    condition = st.session_state.assignments[experiment_key]
+    _stamp_shown()
+    st.markdown(f"#### {intro}")
+    st.write(scenario)
+
+    labels = list(option_map.values())
+    label_to_key = {v: k for k, v in option_map.items()}
+    chosen_label = st.radio("Choose one:", labels, index=None,
+                            key=f"{experiment_key}_choice")
+
+    if st.button("Submit", type="primary"):
+        if chosen_label is None:
+            st.error("Please choose an option.")
+            return
+        chosen_key = label_to_key[chosen_label]
+        db.insert_response(
+            participant_id=st.session_state.participant_id,
+            experiment_key=experiment_key,
+            condition=condition,
+            prompt_shown=scenario,
+            response_raw=chosen_key,                         # full category
+            response_numeric=1.0 if chosen_key == positive_key else 0.0,  # binary
+            response_time_ms=_elapsed_ms(),
+        )
+        _advance_experiment()
+
+
+def render_framing():
+    condition = st.session_state.assignments["framing"]  # gain_frame|loss_frame
+    opts = experiments.framing_options(condition)        # {'sure':..,'risky':..}
+    _render_single_choice(
+        experiment_key="framing",
+        scenario=experiments.framing_scenario(),
+        intro="A public-health decision",
+        option_map=opts,
+        positive_key="sure",   # response_numeric mean = proportion choosing SURE
+    )
+
+
+def render_decoy():
+    condition = st.session_state.assignments["decoy"]    # no_decoy|with_decoy
+    opts = experiments.decoy_options(condition)          # {competitor,(decoy,)target}
+    _render_single_choice(
+        experiment_key="decoy",
+        scenario=experiments.decoy_scenario(),
+        intro="A subscription choice",
+        option_map=opts,
+        positive_key="target",  # response_numeric mean = proportion choosing TARGET
+    )
+
+
+# ---------------------------------------------------------------------------
+# Experiment router
+# ---------------------------------------------------------------------------
+def render_current_experiment():
+    _progress()
+    key = EXPERIMENT_ORDER[st.session_state.exp_index]
+    if key == "anchoring":
+        render_anchoring()
+    elif key == "framing":
+        render_framing()
+    elif key == "decoy":
+        render_decoy()
+
+
+# ---------------------------------------------------------------------------
+# Screen: Debrief (the ethical counterpart to withholding purpose up front)
+# ---------------------------------------------------------------------------
+def render_debrief():
+    st.title("✅ Thank you — here's what this was about")
     st.write(
-        "Your anonymous response has been recorded. "
-        "A full explanation of what each question was testing will appear here "
-        "in a later version (the debrief screen)."
+        "Your anonymous responses are recorded. Below is the full explanation of "
+        "each effect we studied, including the original researchers. Being "
+        "influenced by these effects is completely normal — that's exactly why "
+        "they're famous."
+    )
+
+    a = config.EXPERIMENTS["anchoring"]
+    f = config.EXPERIMENTS["framing"]
+    d = config.EXPERIMENTS["decoy"]
+
+    with st.expander("1. Anchoring", expanded=True):
+        st.markdown(
+            f"""
+            Before asking for your estimate, we showed you a comparison number (an
+            **anchor**) — either a low one or a high one, chosen at random. People
+            who see a higher anchor tend to give higher estimates, even though the
+            anchor was arbitrary and irrelevant. That pull toward the anchor is
+            the **anchoring effect**.
+
+            *Benchmark:* {a['benchmark']['description']}
+            *Source:* {a['benchmark']['citation']}
+            """
+        )
+
+    with st.expander("2. Framing (the Asian Disease problem)", expanded=True):
+        st.markdown(
+            f"""
+            You saw two programs to fight a disease. The two versions you might
+            have seen describe **mathematically identical** outcomes — one in
+            terms of lives *saved* (gain frame), the other in terms of lives
+            *lost* (loss frame), assigned at random. People tend to avoid risk
+            when outcomes are framed as gains and seek risk when framed as losses,
+            even though the options are the same. That reversal is the **framing
+            effect**.
+
+            *Benchmark:* {f['benchmark']['description']}
+            (≈{int(f['benchmark']['p_sure_gain']*100)}% chose the sure option in
+            the gain frame vs. ≈{int(f['benchmark']['p_sure_loss']*100)}% in the
+            loss frame.)
+            *Source:* {f['benchmark']['citation']}
+            """
+        )
+
+    with st.expander("3. Decoy effect (asymmetric dominance)", expanded=True):
+        st.markdown(
+            f"""
+            In the subscription question, one random group saw an extra,
+            deliberately worse option (a **decoy**) — for example print-only at the
+            same price as print+web. Nobody picks the decoy, but its presence makes
+            the option it resembles look like a great deal, shifting choices toward
+            that **target** option. That's the **decoy / asymmetric-dominance
+            effect**.
+
+            *Benchmark:* {d['benchmark']['description']}
+            (target share ≈{int(d['benchmark']['p_target_no_decoy']*100)}% without
+            the decoy vs. ≈{int(d['benchmark']['p_target_with_decoy']*100)}% with
+            it.)
+            *Source:* {d['benchmark']['citation']}
+            """
+        )
+
+    st.info(
+        "We withheld the purpose up front because telling you 'we're testing "
+        "whether wording changes your answer' would have removed the effect. No "
+        "facts were misrepresented, and you can stop your data from being used by "
+        "contacting us (see ETHICS.md)."
     )
     st.caption(f"Your anonymous session id: {st.session_state.session_uuid}")
 
 
 # ---------------------------------------------------------------------------
-# Router: read `step` and render the matching screen
+# Router
 # ---------------------------------------------------------------------------
 def main():
     init_session_state()
     step = st.session_state.step
     if step == "consent":
         render_consent()
-    elif step == "anchoring":
-        render_anchoring()
-    elif step == "thankyou":
-        render_thankyou()
+    elif step == "experiment":
+        render_current_experiment()
+    elif step == "debrief":
+        render_debrief()
     else:
-        # Defensive: an unknown step shouldn't happen, but never hard-crash on it.
         st.error(f"Unknown step: {step}")
 
 
