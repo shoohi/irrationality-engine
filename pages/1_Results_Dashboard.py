@@ -1,4 +1,4 @@
-"""Results dashboard (a Streamlit multipage page).
+"""Results dashboard (a Streamlit multipage page), bilingual (Hebrew/English).
 
 Shows, per experiment: n per condition, the outcome visual, the test result with
 effect size + CI, the power status, and a clear replication verdict — with honest
@@ -8,6 +8,10 @@ It lives in pages/ so Streamlit adds it to the sidebar automatically. NOTE: a
 participant could open this before being debriefed; seeing results could bias
 their answers. For a portfolio demo that's an acceptable trade-off, but in a
 "live data collection" deployment you'd gate this page.
+
+The analysis core (src/analysis.py) returns numbers + an English interpretation.
+Localization (Hebrew labels + a Hebrew reading of the result) is done HERE, in
+the presentation layer, so the stats code stays language-neutral.
 """
 
 import numpy as np
@@ -16,21 +20,16 @@ import plotly.graph_objects as go
 import streamlit as st
 from statsmodels.stats.proportion import proportion_confint
 
-from src import analysis, config, db
+from src import analysis, config, db, i18n
 
 st.set_page_config(page_title="Results — The Irrationality Engine",
                    page_icon="📊", layout="wide")
 
 
 # ---------------------------------------------------------------------------
-# Cached data access
+# Cached data access (see comment: cache avoids re-querying + re-bootstrapping
+# on every rerun; the Refresh button clears it when new responses arrive).
 # ---------------------------------------------------------------------------
-# st.cache_data memoizes a function's return keyed by its arguments, so we don't
-# re-query the DB and re-run the bootstrap on every Streamlit rerun (which would
-# happen on every widget click). Trade-off: the cache can go stale if new
-# responses arrive — so we expose a "Refresh" button that clears it. The cache
-# key here is `include_simulated`, so the real-only and with-simulated views are
-# cached separately.
 @st.cache_data
 def load_dataframe(include_simulated):
     rows = db.get_responses(include_simulated=include_simulated)
@@ -58,58 +57,76 @@ def participant_counts():
 
 
 # ---------------------------------------------------------------------------
-# Replication verdict (presentation logic, kept out of the analysis core)
+# Verdict + localized interpretation
 # ---------------------------------------------------------------------------
-def verdict(result):
-    """Return (emoji_label, explanation) summarizing whether the effect replicated.
-
-    Decision tree (expected direction = effect_value > 0, because DIRECTION lists
-    the expected-higher arm first):
-      * not enough data            -> "Not enough data"
-      * significant & right way    -> "Replicated"
-      * significant & wrong way    -> "Significant but reversed"
-      * not significant & underpowered -> "Not yet powered" (absence of evidence)
-      * not significant & powered  -> "No effect detected" (evidence of absence-ish)
+def verdict(result, lang):
+    """Return (label, explanation) localized. Decision tree:
+       insufficient -> significant&right -> significant&wrong ->
+       not-sig&underpowered -> not-sig&powered.
     """
     pw = result.extra.get("power", {})
     if result.test_name == "(insufficient data)":
-        return "⏳ Not enough data", "Collect more responses to run the test."
-    powered = pw.get("powered", False)
+        return i18n.t("v_insufficient", lang), i18n.t("v_insufficient_exp", lang)
     if result.significant():
         if result.effect_value > 0:
-            return "✅ Replicated", "Effect is significant and in the predicted direction."
-        return "↪️ Significant but reversed", "Significant, but opposite to the predicted direction."
-    if not powered:
-        return ("⏳ Not yet powered",
-                "No significant effect — but we don't yet have enough data to "
-                "reliably detect one (absence of evidence ≠ evidence of absence).")
-    return ("➖ No effect detected",
-            "No significant effect despite having adequate power to find one.")
+            return i18n.t("v_replicated", lang), i18n.t("v_replicated_exp", lang)
+        return i18n.t("v_reversed", lang), i18n.t("v_reversed_exp", lang)
+    if not pw.get("powered", False):
+        return i18n.t("v_underpowered", lang), i18n.t("v_underpowered_exp", lang)
+    return i18n.t("v_noeffect", lang), i18n.t("v_noeffect_exp", lang)
+
+
+def localized_interpretation(result, lang):
+    """English: reuse the analysis sentence. Hebrew: rebuild it from the
+    structured result fields so the stats core needn't know about languages."""
+    if lang == "en":
+        return result.interpretation
+    sig = i18n.t("sig_yes", lang) if result.significant() else i18n.t("sig_no", lang)
+    if result.experiment == "anchoring":
+        gs = result.extra["group_stats"]
+        hi_c, lo_c = analysis.DIRECTION["anchoring"]
+        return i18n.t(
+            "interp_anchoring", lang,
+            m_hi=f"{gs[hi_c]['mean']:,.0f}", m_lo=f"{gs[lo_c]['mean']:,.0f}",
+            diff=f"{result.effect_value:,.0f}",
+            unit=config.EXPERIMENTS["anchoring"]["unit_he"],
+            sig=sig, t=f"{result.statistic:.2f}", p=analysis._fmt_p(result.p_value),
+            dlabel=result.extra["d_label"], d=f"{result.extra['cohens_d']:.2f}",
+            mwp=analysis._fmt_p(result.extra["mann_whitney"]["p"]),
+        )
+    a_c, b_c = analysis.DIRECTION[result.experiment]
+    props = result.extra["proportions"]
+    label = i18n.t("label_sure", lang) if result.experiment == "framing" else i18n.t("label_target", lang)
+    return i18n.t(
+        "interp_proportion", lang,
+        p_a=f"{props[a_c]*100:.0f}", p_b=f"{props[b_c]*100:.0f}",
+        label=label, a=i18n.cond_name(a_c, lang), b=i18n.cond_name(b_c, lang),
+        diff=f"{result.effect_value*100:.0f}", sig=sig,
+        z=f"{result.statistic:.2f}", p=analysis._fmt_p(result.p_value),
+        chip=analysis._fmt_p(result.extra["chi_square"]["p"]),
+        h=f"{result.extra['cohens_h']:.2f}", hlabel=result.extra["h_label"],
+    )
 
 
 # ---------------------------------------------------------------------------
 # Visuals
 # ---------------------------------------------------------------------------
-def anchoring_figure(df):
-    """Violin + box of estimates per condition (shows the right-skew, too)."""
+def anchoring_figure(df, lang):
+    """Violin + box of estimates per condition (also reveals the right-skew)."""
     sub = df[df.experiment_key == "anchoring"]
     fig = go.Figure()
     for cond in config.EXPERIMENTS["anchoring"]["conditions"]:
         vals = sub[sub.condition == cond]["response_numeric"]
-        fig.add_trace(go.Violin(y=vals, name=cond, box_visible=True,
-                                meanline_visible=True, points=False))
-    fig.update_layout(yaxis_title=f"estimate ({config.EXPERIMENTS['anchoring']['unit']})",
-                      showlegend=False, height=380, margin=dict(t=20, b=20))
+        fig.add_trace(go.Violin(y=vals, name=i18n.cond_name(cond, lang),
+                                box_visible=True, meanline_visible=True, points=False))
+    fig.update_layout(
+        yaxis_title=f"{config.EXPERIMENTS['anchoring']['unit_he'] if lang=='he' else config.EXPERIMENTS['anchoring']['unit']}",
+        showlegend=False, height=380, margin=dict(t=20, b=20))
     return fig
 
 
-def proportion_figure(experiment_key, df, result):
-    """Bar of the proportion of interest per condition, with 95% Wilson CIs.
-
-    The error bars are each condition's own CI for its proportion (Wilson method,
-    which behaves well near 0/1) — a visual companion to the test's CI on the
-    DIFFERENCE between them.
-    """
+def proportion_figure(experiment_key, df, result, lang):
+    """Bar of the proportion of interest per condition, with 95% Wilson CIs."""
     sub = df[df.experiment_key == experiment_key]
     conditions, props, err_plus, err_minus = [], [], [], []
     for cond in config.EXPERIMENTS[experiment_key]["conditions"]:
@@ -119,17 +136,18 @@ def proportion_figure(experiment_key, df, result):
         k, nn = int(vals.sum()), vals.size
         p = k / nn
         lo, hi = proportion_confint(k, nn, alpha=1 - result.ci_level, method="wilson")
-        conditions.append(cond)
+        conditions.append(i18n.cond_name(cond, lang))
         props.append(p)
         err_plus.append(hi - p)
         err_minus.append(p - lo)
-    label = "P(sure option)" if experiment_key == "framing" else "P(target option)"
+    label = (i18n.t("label_sure", lang) if experiment_key == "framing"
+             else i18n.t("label_target", lang))
     fig = go.Figure(go.Bar(
         x=conditions, y=props,
         error_y=dict(type="data", symmetric=False, array=err_plus, arrayminus=err_minus),
         text=[f"{p*100:.0f}%" for p in props], textposition="outside",
     ))
-    fig.update_layout(yaxis_title=label, yaxis_range=[0, 1], height=380,
+    fig.update_layout(yaxis_title=f"P({label})", yaxis_range=[0, 1], height=380,
                       margin=dict(t=20, b=20))
     return fig
 
@@ -137,84 +155,79 @@ def proportion_figure(experiment_key, df, result):
 # ---------------------------------------------------------------------------
 # Per-experiment section
 # ---------------------------------------------------------------------------
-def render_experiment_section(experiment_key, df, result):
-    exp = config.EXPERIMENTS[experiment_key]
-    st.header(exp["name"])
-
+def render_experiment_section(experiment_key, df, result, lang):
+    st.header(config.name(experiment_key, lang))
     left, right = st.columns([3, 2])
 
     with left:
         if experiment_key == "anchoring":
-            st.plotly_chart(anchoring_figure(df), width="stretch")
+            st.plotly_chart(anchoring_figure(df, lang), width="stretch")
         else:
-            st.plotly_chart(proportion_figure(experiment_key, df, result),
+            st.plotly_chart(proportion_figure(experiment_key, df, result, lang),
                             width="stretch")
 
     with right:
-        # n per condition
         cols = st.columns(len(result.n))
         for col, (cond, nn) in zip(cols, result.n.items()):
-            col.metric(f"n ({cond})", nn)
+            col.metric(i18n.t("n_label", lang, cond=i18n.cond_name(cond, lang)), nn)
 
         if result.test_name == "(insufficient data)":
-            st.info(result.interpretation)
+            st.info(i18n.t("v_insufficient_exp", lang))
+            st.divider()
             return
 
-        # Test result + effect size + CI
-        st.markdown(f"**Test:** {result.test_name}")
+        st.markdown(f"**{i18n.t('test_label', lang)}:** {result.test_name}")
         c1, c2 = st.columns(2)
-        c1.metric("statistic", f"{result.statistic:.2f}")
-        c2.metric("p-value", analysis._fmt_p(result.p_value))
-        st.metric(result.effect_name, f"{result.effect_value:,.3g}",
-                  help="The estimated effect (treatment arm minus baseline).")
-        st.caption(
-            f"{int(result.ci_level*100)}% CI on the effect: "
-            f"[{result.ci_low:,.3g}, {result.ci_high:,.3g}]"
-        )
+        c1.metric(i18n.t("statistic", lang), f"{result.statistic:.2f}")
+        c2.metric(i18n.t("pvalue", lang), analysis._fmt_p(result.p_value))
+        effect_name = (i18n.t("effect_anchoring", lang,
+                              unit=config.EXPERIMENTS['anchoring']['unit_he'] if lang == 'he'
+                              else config.EXPERIMENTS['anchoring']['unit'])
+                       if experiment_key == "anchoring"
+                       else i18n.t("effect_proportion", lang))
+        st.metric(effect_name, f"{result.effect_value:,.3g}")
+        st.caption(i18n.t("ci_caption", lang, level=int(result.ci_level * 100),
+                          lo=f"{result.ci_low:,.3g}", hi=f"{result.ci_high:,.3g}"))
 
-    # --- Verdict + power (full width) --------------------------------------
-    label, explanation = verdict(result)
+    # --- Verdict + power ---------------------------------------------------
+    label, explanation = verdict(result, lang)
     pw = result.extra.get("power", {})
     st.subheader(label)
     st.write(explanation)
 
     m1, m2, m3 = st.columns(3)
-    m1.metric("current n / group", pw.get("current_n_per_group", "—"))
-    m2.metric("n / group for 80% power", pw.get("n_needed_per_group", "—"))
+    m1.metric(i18n.t("power_current", lang), pw.get("current_n_per_group", "—"))
+    m2.metric(i18n.t("power_needed", lang), pw.get("n_needed_per_group", "—"))
     ap = pw.get("achieved_power")
-    m3.metric("achieved power", "—" if ap is None or np.isnan(ap) else f"{ap:.2f}")
+    m3.metric(i18n.t("power_achieved", lang),
+              "—" if ap is None or np.isnan(ap) else f"{ap:.2f}")
     if pw.get("achieved_power_approx"):
-        m3.caption("≈ (normal approximation)")
+        m3.caption(i18n.t("power_approx", lang))
 
-    # Effect size + plain-language reading + benchmark
     es_key = "cohens_d" if experiment_key == "anchoring" else "cohens_h"
     es_name = "Cohen's d" if experiment_key == "anchoring" else "Cohen's h"
     if es_key in result.extra:
-        st.caption(f"**Effect size:** {es_name} = {result.extra[es_key]:.2f} "
-                   f"({result.extra.get('d_label', result.extra.get('h_label',''))})")
-    st.write(result.interpretation)
+        lbl = result.extra.get("d_label", result.extra.get("h_label", ""))
+        st.caption(i18n.t("effect_size_label", lang, name=es_name,
+                          value=f"{result.extra[es_key]:.2f}", label=lbl))
+    st.write(localized_interpretation(result, lang))
 
     bm = result.extra.get("benchmark", {})
     if bm:
-        with st.expander("Compare to the published benchmark"):
+        with st.expander(i18n.t("benchmark_expander", lang)):
             st.write(bm.get("note", ""))
-            st.caption(f"Source: {bm.get('citation', '')}")
+            st.caption(i18n.t("source", lang, citation=bm.get("citation", "")))
 
-    # Robustness extras
-    with st.expander("Robustness checks"):
+    with st.expander(i18n.t("robustness_expander", lang)):
         if experiment_key == "anchoring":
-            mw = result.extra["mann_whitney"]
-            bc = result.extra["bootstrap_ci"]
-            st.write(f"- **Mann–Whitney U** (non-parametric): U={mw['U']:.0f}, "
-                     f"p={analysis._fmt_p(mw['p'])} — agrees with the t-test.")
-            st.write(f"- **Bootstrap 95% CI** on the mean difference: "
-                     f"[{bc[0]:,.0f}, {bc[1]:,.0f}] — compare to the analytic CI "
-                     f"[{result.ci_low:,.0f}, {result.ci_high:,.0f}].")
+            mw, bc = result.extra["mann_whitney"], result.extra["bootstrap_ci"]
+            st.write(i18n.t("mw_text", lang, u=f"{mw['U']:.0f}", p=analysis._fmt_p(mw["p"])))
+            st.write(i18n.t("boot_text", lang, lo=f"{bc[0]:,.0f}", hi=f"{bc[1]:,.0f}",
+                            alo=f"{result.ci_low:,.0f}", ahi=f"{result.ci_high:,.0f}"))
         else:
             cs = result.extra["chi_square"]
-            st.write(f"- **Chi-square** test of independence: "
-                     f"χ²({cs['dof']})={cs['chi2']:.2f}, p={analysis._fmt_p(cs['p'])} "
-                     f"— equivalent cross-check of the z-test (z² ≈ χ²).")
+            st.write(i18n.t("chi_text", lang, dof=cs["dof"], chi2=f"{cs['chi2']:.2f}",
+                            p=analysis._fmt_p(cs["p"])))
     st.divider()
 
 
@@ -222,44 +235,36 @@ def render_experiment_section(experiment_key, df, result):
 # Page
 # ---------------------------------------------------------------------------
 def main():
-    st.title("📊 Results Dashboard")
-    st.write("Do the classic effects replicate in our sample? Below, per "
-             "experiment: the data, the test, the effect size, and whether we're "
-             "powered to draw a conclusion.")
+    lang = i18n.language_selector()
+    i18n.apply_direction(lang)
+
+    st.title(i18n.t("dash_title", lang))
+    st.write(i18n.t("dash_intro", lang))
+    with st.expander(i18n.t("legend_expander", lang)):
+        st.markdown(i18n.t("legend_body", lang))
 
     counts = participant_counts()
     real = counts.get(config.STATUS_COMPLETED, 0) + counts.get(config.STATUS_IN_PROGRESS, 0)
     sim = counts.get(config.STATUS_SIMULATED, 0)
 
     top1, top2, top3 = st.columns([2, 2, 3])
-    top1.metric("real participants", real)
-    top2.metric("simulated participants", sim)
+    top1.metric(i18n.t("real_participants", lang), real)
+    top2.metric(i18n.t("simulated_participants", lang), sim)
     with top3:
-        include_sim = st.toggle("Include simulated data", value=True,
-                                help="Simulated rows are tagged in the DB and "
-                                     "excluded when this is off, so they never "
-                                     "silently enter reported results.")
-        if st.button("🔄 Refresh data (clear cache)"):
+        include_sim = st.toggle(i18n.t("include_simulated", lang), value=True,
+                                help=i18n.t("include_simulated_help", lang))
+        if st.button(i18n.t("refresh", lang)):
             st.cache_data.clear()
             st.rerun()
 
     if include_sim and sim > 0:
-        st.warning("⚠️ Showing **simulated** data (synthetic, for development/"
-                   "testing). Turn off the toggle to see real responses only.")
-
-    # Honest caveats about the sample — required context for any verdict.
-    st.info(
-        "**Read results with care.** Participants are self-selected web visitors "
-        "(a *convenience sample*), not a random sample of any population, so "
-        "estimates may be biased and don't generalize broadly. We also run three "
-        "tests, which inflates the chance of at least one false positive "
-        "(*multiple comparisons*)."
-    )
+        st.warning(i18n.t("sim_warning", lang))
+    st.info(i18n.t("caveat", lang))
 
     df = load_dataframe(include_sim)
     results = load_results(include_sim)
     for key in config.EXPERIMENT_KEYS:
-        render_experiment_section(key, df, results[key])
+        render_experiment_section(key, df, results[key], lang)
 
 
 if __name__ == "__main__":

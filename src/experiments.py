@@ -15,17 +15,28 @@ def get_experiment(experiment_key):
     return config.EXPERIMENTS[experiment_key]
 
 
+def _loc(value, lang):
+    """Pick the localized string from a {"en":..,"he":..} dict.
+
+    If `value` is already a plain string (a language-neutral field), return it
+    unchanged — so callers don't have to care whether a field is localized.
+    """
+    if isinstance(value, dict):
+        return value.get(lang) or value.get(config.DEFAULT_LANG)
+    return value
+
+
 # ---------------------------------------------------------------------------
 # Anchoring
 # ---------------------------------------------------------------------------
-def anchoring_anchor_prompt(condition):
+def anchoring_anchor_prompt(condition, lang=config.DEFAULT_LANG):
     """The 'is it more or less than X?' question that plants the anchor.
 
     `condition` is 'low_anchor' or 'high_anchor'; the only thing that differs
     between the two arms is the anchor number embedded in this prompt.
     """
     exp = get_experiment("anchoring")
-    return exp["anchors"][condition]["prompt"]
+    return _loc(exp["anchors"][condition]["prompt"], lang)
 
 
 def anchoring_anchor_value(condition):
@@ -33,9 +44,15 @@ def anchoring_anchor_value(condition):
     return get_experiment("anchoring")["anchors"][condition]["value"]
 
 
-def anchoring_estimate_question():
+def anchoring_estimate_question(lang=config.DEFAULT_LANG):
     """The follow-up question asking for the actual numeric estimate."""
-    return get_experiment("anchoring")["question"]
+    return _loc(get_experiment("anchoring")["question"], lang)
+
+
+def anchoring_unit(lang=config.DEFAULT_LANG):
+    """Localized measurement unit shown to the participant ('miles' / 'מייל')."""
+    exp = get_experiment("anchoring")
+    return exp["unit_he"] if lang == "he" else exp["unit"]
 
 
 def parse_numeric_estimate(text):
@@ -71,12 +88,12 @@ def parse_numeric_estimate(text):
 # ---------------------------------------------------------------------------
 # Framing (Asian Disease) — a single binary choice
 # ---------------------------------------------------------------------------
-def framing_scenario():
+def framing_scenario(lang=config.DEFAULT_LANG):
     """The shared cover story shown in both frames."""
-    return get_experiment("framing")["scenario"]
+    return _loc(get_experiment("framing")["scenario"], lang)
 
 
-def framing_options(condition):
+def framing_options(condition, lang=config.DEFAULT_LANG):
     """Return {'sure': text, 'risky': text} for this frame.
 
     The two frames are mathematically identical; only the wording differs. We
@@ -84,22 +101,23 @@ def framing_options(condition):
     conditions (otherwise option order would be a confound with the frame).
     """
     f = get_experiment("framing")["frames"][condition]
-    return {"sure": f["option_sure"], "risky": f["option_risky"]}
+    return {"sure": _loc(f["option_sure"], lang), "risky": _loc(f["option_risky"], lang)}
 
 
 # ---------------------------------------------------------------------------
 # Decoy effect — a single categorical choice (2 or 3 options)
 # ---------------------------------------------------------------------------
-def decoy_scenario():
+def decoy_scenario(lang=config.DEFAULT_LANG):
     """The choice prompt shown in both decoy conditions."""
-    return get_experiment("decoy")["scenario"]
+    return _loc(get_experiment("decoy")["scenario"], lang)
 
 
-def decoy_options(condition):
+def decoy_options(condition, lang=config.DEFAULT_LANG):
     """Return an ordered {choice_key: label} mapping for this condition.
 
     no_decoy  -> {competitor, target}
     with_decoy-> {competitor, decoy, target}
     Insertion order is preserved (Python 3.7+ dicts), so display order is fixed.
     """
-    return dict(get_experiment("decoy")["options"][condition]["choices"])
+    choices = get_experiment("decoy")["options"][condition]["choices"]
+    return {k: _loc(v, lang) for k, v in choices.items()}

@@ -4,6 +4,12 @@ Everything that the rest of the app needs to *agree on* lives here so there is a
 single source of truth. If we add an experiment or change a condition name, we
 change it in one place and every other module (db, randomize, analysis,
 dashboard) picks it up automatically.
+
+Bilingual note: participant-facing stimulus *text* is stored as a small dict
+{"en": ..., "he": ...}. The experiment DESIGN (condition names, anchor values,
+benchmark numbers, citations) is language-neutral and stays as plain values, so
+the analysis code never has to know about languages. Hebrew (he) is the default
+because the study is published locally; English stays available via a toggle.
 """
 
 from pathlib import Path
@@ -28,18 +34,22 @@ STATUS_COMPLETED = "completed"
 STATUS_SIMULATED = "simulated"
 
 # ---------------------------------------------------------------------------
+# Languages
+# ---------------------------------------------------------------------------
+LANGUAGES = {"he": "עברית", "en": "English"}   # code -> display name
+DEFAULT_LANG = "he"
+RTL_LANGS = {"he"}                              # languages that read right-to-left
+
+# ---------------------------------------------------------------------------
 # Experiment registry
 # ---------------------------------------------------------------------------
-# One dict per experiment. Each carries:
+# Each experiment carries:
 #   - key:        stable string id stored in the DB (never change once data exists)
-#   - name:       human-readable title
-#   - outcome:    "continuous" | "binary" | "categorical" — drives which test we use
+#   - name / name_he: human-readable title (English used by analysis prints)
+#   - outcome:    "continuous" | "binary" | "categorical" — drives which test
 #   - conditions: the experimental arms a participant can be randomized into
 #   - benchmark:  the published effect we compare our replication against
-#
-# We keep stimuli *text* here too so the wording lives next to the design. The
-# exact wording is part of the experiment — changing it changes the stimulus, so
-# it belongs in version-controlled config, not scattered in the UI code.
+# Stimulus text fields are {"en":..,"he":..}; values/numbers are language-neutral.
 EXPERIMENTS = {
     # -------------------------------------------------------------------
     # 1. ANCHORING — continuous outcome -> two-sample (Welch) t-test
@@ -47,23 +57,33 @@ EXPERIMENTS = {
     "anchoring": {
         "key": "anchoring",
         "name": "Anchoring",
+        "name_he": "עיגון (Anchoring)",
         "outcome": "continuous",
         "conditions": ["low_anchor", "high_anchor"],
-        # The anchor is shown as a yes/no comparison question, then we ask for a
-        # numeric estimate. Classic Tversky & Kahneman design.
-        "question": (
-            "The Mississippi River is the longest river in the United States. "
-            "In miles, how long do you think it is?"
-        ),
-        "anchors": {
-            # Each condition first asks "is it more or less than X?" to plant the anchor.
-            "low_anchor": {"value": 200, "prompt": "Is the Mississippi River longer or shorter than 200 miles?"},
-            "high_anchor": {"value": 5000, "prompt": "Is the Mississippi River longer or shorter than 5000 miles?"},
+        "question": {
+            "en": ("The Mississippi River is the longest river in the United "
+                   "States. In miles, how long do you think it is?"),
+            "he": ("נהר המיסיסיפי הוא הנהר הארוך ביותר בארצות הברית. "
+                   "לפי דעתך, מהו אורכו במייל?"),
         },
-        "unit": "miles",
-        # Benchmark: anchoring reliably shifts estimates toward the anchor. There is
-        # no single canonical number for this exact item, so we store a qualitative
-        # benchmark plus the seminal citation; Phase 5 compares our effect size.
+        "anchors": {
+            "low_anchor": {
+                "value": 200,
+                "prompt": {
+                    "en": "Is the Mississippi River longer or shorter than 200 miles?",
+                    "he": "האם נהר המיסיסיפי ארוך יותר או קצר יותר מ-200 מייל?",
+                },
+            },
+            "high_anchor": {
+                "value": 5000,
+                "prompt": {
+                    "en": "Is the Mississippi River longer or shorter than 5000 miles?",
+                    "he": "האם נהר המיסיסיפי ארוך יותר או קצר יותר מ-5000 מייל?",
+                },
+            },
+        },
+        "unit": "miles",            # English, used by analysis text
+        "unit_he": "מייל",          # for display in the Hebrew UI
         "benchmark": {
             "description": "High anchor yields substantially higher estimates than low anchor (large effect).",
             "citation": "Tversky, A. & Kahneman, D. (1974). Judgment under Uncertainty: Heuristics and Biases. Science, 185(4157), 1124-1131.",
@@ -76,27 +96,42 @@ EXPERIMENTS = {
     "framing": {
         "key": "framing",
         "name": "Framing (Asian Disease Problem)",
+        "name_he": "מסגור (בעיית המחלה האסייתית)",
         "outcome": "binary",
         "conditions": ["gain_frame", "loss_frame"],
-        # Both frames describe mathematically identical outcomes. Only the wording
-        # (lives saved vs. deaths) changes. Outcome we record: did the participant
-        # pick the SURE option (1) or the RISKY/gamble option (0)?
-        "scenario": (
-            "Imagine the U.S. is preparing for an outbreak of an unusual disease "
-            "expected to kill 600 people. Two alternative programs have been proposed."
-        ),
+        "scenario": {
+            "en": ("Imagine the U.S. is preparing for an outbreak of an unusual "
+                   "disease expected to kill 600 people. Two alternative programs "
+                   "have been proposed."),
+            "he": ("דמיינו שמדינה נערכת להתפרצות של מחלה יוצאת דופן שצפויה לגרום "
+                   "למותם של 600 אנשים. הוצעו שתי תוכניות חלופיות להתמודדות."),
+        },
         "frames": {
             "gain_frame": {
-                "option_sure": "Program A: 200 people will be saved.",
-                "option_risky": "Program B: 1/3 probability that 600 people will be saved, and 2/3 probability that no one will be saved.",
+                "option_sure": {
+                    "en": "Program A: 200 people will be saved.",
+                    "he": "תוכנית א': 200 אנשים יינצלו.",
+                },
+                "option_risky": {
+                    "en": ("Program B: 1/3 probability that 600 people will be "
+                           "saved, and 2/3 probability that no one will be saved."),
+                    "he": ("תוכנית ב': סיכוי של 1/3 ש-600 אנשים יינצלו, וסיכוי של "
+                           "2/3 שאיש לא יינצל."),
+                },
             },
             "loss_frame": {
-                "option_sure": "Program A: 400 people will die.",
-                "option_risky": "Program B: 1/3 probability that nobody will die, and 2/3 probability that 600 people will die.",
+                "option_sure": {
+                    "en": "Program A: 400 people will die.",
+                    "he": "תוכנית א': 400 אנשים ימותו.",
+                },
+                "option_risky": {
+                    "en": ("Program B: 1/3 probability that nobody will die, and "
+                           "2/3 probability that 600 people will die."),
+                    "he": ("תוכנית ב': סיכוי של 1/3 שאיש לא ימות, וסיכוי של 2/3 "
+                           "ש-600 אנשים ימותו."),
+                },
             },
         },
-        # Benchmark: in T&K 1981, ~72% chose the SURE option under the gain frame,
-        # but only ~22% chose sure under the loss frame (preference reversal).
         "benchmark": {
             "p_sure_gain": 0.72,
             "p_sure_loss": 0.22,
@@ -111,32 +146,43 @@ EXPERIMENTS = {
     "decoy": {
         "key": "decoy",
         "name": "Decoy Effect (Asymmetric Dominance)",
+        "name_he": "אפקט הפיתיון (דומיננטיות א-סימטרית)",
         "outcome": "categorical",
         "conditions": ["no_decoy", "with_decoy"],
-        # Two-option control vs. three-option set where a decoy is added that is
-        # dominated by the TARGET but not by the competitor. We measure the share
-        # choosing the target option.
-        "scenario": "You are choosing a magazine subscription. Which do you pick?",
+        "scenario": {
+            "en": "You are choosing a magazine subscription. Which do you pick?",
+            "he": "אתם בוחרים מנוי לכתב עת. במה תבחרו?",
+        },
         "options": {
             "no_decoy": {
-                # Competitor (cheap, web-only) vs. Target (print+web).
                 "choices": {
-                    "competitor": "Web-only subscription — $59",
-                    "target": "Print + Web subscription — $125",
+                    "competitor": {
+                        "en": "Web-only subscription — $59",
+                        "he": "מנוי דיגיטלי בלבד — 59$",
+                    },
+                    "target": {
+                        "en": "Print + Web subscription — $125",
+                        "he": "מנוי דיגיטלי + מודפס — 125$",
+                    },
                 },
             },
             "with_decoy": {
-                # Same two, plus a DECOY: print-only at the same price as print+web,
-                # so the decoy is strictly dominated by the target -> pulls choices to target.
                 "choices": {
-                    "competitor": "Web-only subscription — $59",
-                    "decoy": "Print-only subscription — $125",
-                    "target": "Print + Web subscription — $125",
+                    "competitor": {
+                        "en": "Web-only subscription — $59",
+                        "he": "מנוי דיגיטלי בלבד — 59$",
+                    },
+                    "decoy": {
+                        "en": "Print-only subscription — $125",
+                        "he": "מנוי מודפס בלבד — 125$",
+                    },
+                    "target": {
+                        "en": "Print + Web subscription — $125",
+                        "he": "מנוי דיגיטלי + מודפס — 125$",
+                    },
                 },
             },
         },
-        # Benchmark: Ariely's replication of the Economist study — adding the decoy
-        # shifted target share from ~32% to ~84%.
         "benchmark": {
             "p_target_no_decoy": 0.32,
             "p_target_with_decoy": 0.84,
@@ -152,3 +198,9 @@ EXPERIMENT_KEYS = list(EXPERIMENTS.keys())
 # Statistical defaults used across the analysis module.
 ALPHA = 0.05          # significance level (Type I error rate we tolerate)
 POWER_TARGET = 0.80   # conventional target power (1 - Type II error rate)
+
+
+def name(experiment_key, lang=DEFAULT_LANG):
+    """Localized experiment title."""
+    exp = EXPERIMENTS[experiment_key]
+    return exp["name_he"] if lang == "he" else exp["name"]
