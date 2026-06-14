@@ -48,12 +48,48 @@ Streamlit **secrets**.
   you.
 - ⚠️ Most engineering work of the three.
 
-## Recommendation
+## Chosen path: Option A — local app + Cloudflare quick-tunnel link
 
-For your stated goal — *publish locally and get some real results* — start with
-**Option A**. It keeps every response, needs no third-party account, and is the
-fastest to stand up. Move to **Option C** only if you later want a permanent,
-always-on public study.
+This is the active setup. Responses persist in **local SQLite** on your machine
+(`data/engine.db`), and a Cloudflare quick tunnel gives participants a public
+link with no account and no interstitial page.
 
-> The hosted-database path (Option C) involves connection secrets that you must
-> set up yourself. It will **not** be implemented until you ask for it.
+### One command
+
+From the project folder, with the venv installed and
+[`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/install-and-setup/installation/)
+installed (`winget install --id Cloudflare.cloudflared`):
+
+```powershell
+.\share.ps1
+```
+
+`share.ps1`:
+1. starts the app on `http://localhost:8501` (data saved to `data/engine.db`),
+2. opens a Cloudflare tunnel and prints a public
+   `https://<random>.trycloudflare.com` URL — share that link,
+3. tears the app down when you press **Ctrl+C**.
+
+The app must stay running (this window open) to collect responses; the link dies
+when you stop it, and a fresh `.\share.ps1` produces a new random URL.
+
+### Notes
+- **Persistence:** every response is written to `data/engine.db` on your disk and
+  survives restarts. Keep that file safe — it *is* your dataset. (It's gitignored,
+  so it's never committed.)
+- **Privacy:** the tunnel exposes only the app on port 8501, and only while it's
+  running. Still anonymous end-to-end (no PII; see [ETHICS.md](ETHICS.md)).
+- **Same-Wi-Fi alternative:** `share.ps1` also binds to your LAN, so people on the
+  same network can use `http://<your-LAN-IP>:8501` without the tunnel.
+
+## Optional upgrade: always-on with hosted Postgres (Option C)
+
+The storage layer is **backend-agnostic** (SQLAlchemy Core in `src/db.py`), so the
+*same code* also runs on Postgres — handy if you later want a permanent, always-on
+public study instead of "my laptop is on." The backend is chosen by a
+`DATABASE_URL`: unset → local SQLite (today's setup); set to a Postgres URI → that
+database. To switch later: create a free DB at [supabase.com](https://supabase.com),
+copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` with your
+`DATABASE_URL`, deploy to [share.streamlit.io](https://share.streamlit.io), and
+paste the same secret there. (Those are credentials **you** set up — not handled
+here.)

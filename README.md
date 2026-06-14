@@ -109,6 +109,16 @@ Language** toggle in the sidebar; Hebrew renders right-to-left:
 streamlit run app.py
 ```
 
+To collect real responses, **share a public link** (data persists in local
+SQLite; needs `cloudflared` — `winget install --id Cloudflare.cloudflared`):
+
+```powershell
+.\share.ps1     # prints a https://<random>.trycloudflare.com link to share
+```
+
+See [DEPLOYMENT.md](DEPLOYMENT.md) for how this works and the optional always-on
+Postgres upgrade.
+
 The **Results Dashboard** is the second page in the sidebar. To develop/test it
 before real traffic arrives, generate synthetic participants with known effects:
 
